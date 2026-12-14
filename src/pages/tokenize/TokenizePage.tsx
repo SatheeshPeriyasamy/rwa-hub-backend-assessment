@@ -1,17 +1,13 @@
-import  { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
 import { motion } from 'framer-motion';
 import { FileText, Upload, Shield, Camera, X } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
 import { Button } from '@/components/ui/Button';
-import useIPFSUpload from "@/hooks/useIPFSUpload";
 import { useNotificationStore } from '@/store/notificationStore';
 import { toast } from 'react-hot-toast';
-import { useMockDataStore } from '@/store/mockDataStore';
 import { useValidatorStore } from '@/store/validatorStore';
 import { useAuthStore } from '@/store/authStore';
-import { AssetCategory } from '@/types';
-import { createAssetOnChain, isOnChainConfigured } from '@/utils/onchain';
+import { API_BASE_URL } from '@/utils/apiBase';
 
 interface FormData {
   title: string;
@@ -22,6 +18,22 @@ interface FormData {
   images: File[];
   documents: File[];
   validatorId: string;
+}
+
+interface CreatedAssetResponse {
+  id?: string;
+  title?: string;
+  owner?: {
+    id?: string;
+    name?: string;
+  };
+  ownerId?: string;
+}
+
+interface SubmissionResult {
+  status: number;
+  message: string;
+  asset?: CreatedAssetResponse;
 }
 
 const initialFormData: FormData = {
@@ -38,18 +50,17 @@ const initialFormData: FormData = {
 export default function TokenizePage() {
   const [step, setStep] = useState(1);
   const [formData, setFormData] = useState<FormData>(initialFormData);
-  const navigate = useNavigate();
+  const [submitting, setSubmitting] = useState(false);
+  const [submissionResult, setSubmissionResult] = useState<SubmissionResult | null>(null);
+  const [submissionError, setSubmissionError] = useState<string | null>(null);
+
   const { addNotification } = useNotificationStore();
-  const { uploadAssetsCreation, loading: ipfsLoading } = useIPFSUpload();
-  const addAsset = useMockDataStore((state) => state.addAsset);
   const { validators, fetchValidators } = useValidatorStore();
-  const user = useAuthStore((state) => state.user);
+  const token = useAuthStore((state) => state.token);
 
   useEffect(() => {
     fetchValidators();
   }, [fetchValidators]);
-  const pinataEnabled = Boolean(import.meta.env.VITE_PINATA_JWT);
-  const onChain = isOnChainConfigured();
 
   const {
     getRootProps: getImageRootProps,
@@ -63,6 +74,8 @@ export default function TokenizePage() {
         ...prev,
         images: [...prev.images, ...acceptedFiles],
       }));
+      setSubmissionResult(null);
+      setSubmissionError(null);
     },
   });
 
@@ -83,91 +96,113 @@ export default function TokenizePage() {
   });
 
   const handleSubmit = async () => {
-    try {
-      setStep(3); // Ensure we're on the final step
-      
-      // Show loading notification
-      toast.loading(onChain ? 'Submitting asset on-chain...' : 'Saving demo asset...', {
-        id: 'ipfs-upload'
-      });
+    setSubmissionResult(null);
+    setSubmissionError(null);
 
-      await uploadAssetsCreation(formData);
-      const price = Number(formData.price) || 0;
-      const category = (formData.category === 'jewels' ? 'jewelry' : formData.category) as AssetCategory;
+    const price = Number(formData.price);
+
+    if (
+      formData.title.trim().length < 3 ||
+      formData.description.trim().length < 10 ||
+      !Number.isFinite(price) ||
+      price <= 0
+    ) {
+      const message = 'Enter a title (at least 3 characters), description (at least 10 characters), and a valid price greater than zero.';
+      setSubmissionError(message);
+      toast.error(message);
+      return;
+    }
+
+    setSubmitting(true);
+    toast.loading('Submitting asset to the RWAHub API...', { id: 'asset-submit' });
+
+    try {
+      // Ownership is deliberately omitted from the request body.
+      // The backend derives owner and ownerId from the verified JWT.
       const imageUrl = formData.images[0]
         ? URL.createObjectURL(formData.images[0])
-        : 'https://images.pexels.com/photos/9978722/pexels-photo-9978722.jpeg';
+        : '';
 
-      let tokenId = `demo-${Date.now()}`;
-      let status: 'pending' | 'validated' = 'pending';
-      if (onChain) {
-        const chainResult = await createAssetOnChain({
-          title: formData.title || 'Untitled asset',
-          description: formData.description || 'No description',
-          category: category || 'other',
-          price,
-        });
-        if (chainResult?.assetId) {
-          tokenId = String(chainResult.assetId);
-          status = 'validated';
-        }
-      }
-
-      addAsset({
-        id: `user-${Date.now()}`,
-        title: formData.title || 'Untitled asset',
-        description: formData.description || 'No description',
-        category: category || 'other',
-        status,
-        value: price,
-        imageUrl,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-        owner: {
-          id: user?.wallet?.address || user?.id || 'me',
-          name: user?.name || 'You',
-          rating: 5,
+      const response = await fetch(`${API_BASE_URL}/assets`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
-        tokenization: {
-          type: 'whole',
-          totalTokens: 1,
-          availableTokens: 1,
-          pricePerToken: price,
-        },
-        views: 0,
-        likes: 0,
-        price: { amount: price, currency: formData.currency },
-        isVerified: status === 'validated',
-        listingType: 'fixed',
-        tokenId,
+        body: JSON.stringify({
+          title: formData.title.trim(),
+          description: formData.description.trim(),
+          category: formData.category || 'other',
+          imageUrl,
+          price: {
+            amount: price,
+            currency: formData.currency,
+          },
+          listingType: 'fixed',
+        }),
       });
 
-      toast.success(onChain ? 'Asset created on-chain' : 'Asset saved in demo mode', {
-        id: 'ipfs-upload'
+      const responseData = await response.json().catch(() => ({}));
+
+      if (!response.ok) {
+        const message =
+          responseData.error ||
+          (response.status === 401
+            ? '401 Unauthorized: Sign in with your account before creating an asset.'
+            : `Asset creation failed with status ${response.status}.`);
+
+        if (response.status === 401) {
+          setSubmissionResult({
+            status: 401,
+            message,
+          });
+          toast.error('401 Unauthorized: Sign in to create an asset.', {
+            id: 'asset-submit',
+          });
+        } else {
+          setSubmissionError(message);
+          toast.error(message, { id: 'asset-submit' });
+        }
+
+        addNotification({
+          type: 'error',
+          title: response.status === 401 ? 'Authentication Required' : 'Submission Failed',
+          message,
+        });
+        return;
+      }
+
+      const asset = responseData.asset as CreatedAssetResponse | undefined;
+      const successMessage = responseData.message || 'Asset created successfully.';
+
+      setSubmissionResult({
+        status: response.status,
+        message: successMessage,
+        asset,
+      });
+
+      toast.success('201 Created: Asset submitted successfully.', {
+        id: 'asset-submit',
       });
 
       addNotification({
         type: 'success',
         title: 'Asset Submitted',
-        message: onChain
-          ? `On-chain asset #${tokenId} is ready to check on the dashboard.`
-          : 'Your asset has been submitted for validation.',
+        message: 'Your asset was created by the backend and is pending validation.',
       });
-
-      navigate('/dashboard');
     } catch (error) {
-      console.error('Submission error:', error);
-      
-      // Show error notification
-      toast.error('Failed to upload asset', {
-        id: 'ipfs-upload'
-      });
+      console.error('Asset API submission error:', error);
+      const message = 'Could not reach the RWAHub API. Make sure the backend server is running.';
+      setSubmissionError(message);
+      toast.error(message, { id: 'asset-submit' });
 
       addNotification({
         type: 'error',
-        title: 'Submission Failed',
-        message: 'There was an error submitting your asset. Please try again.',
+        title: 'API Connection Failed',
+        message,
       });
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -181,14 +216,10 @@ export default function TokenizePage() {
     <div className="container py-8">
       <div className="max-w-3xl mx-auto">
         <h1 className="text-3xl font-bold mb-3">Tokenize Your Asset</h1>
-        <p className={`mb-8 text-sm rounded-lg px-4 py-3 ${
-          pinataEnabled ? 'bg-green-50 text-green-800' : 'bg-amber-50 text-amber-800'
-        }`}>
-          {onChain
-            ? 'Contracts are live. Submit will send KYC + createAsset transactions in MetaMask, then open the dashboard.'
-            : pinataEnabled
-            ? 'Uploads go to Pinata IPFS. Deploy contracts (`npm run deploy:local`) to verify Solidity in this page.'
-            : 'Demo mode until you run `npm run chain` and `npm run deploy:local`. Then refresh and submit again to verify on-chain.'}
+        <p className="mb-8 rounded-lg bg-blue-50 px-4 py-3 text-sm text-blue-800">
+          Asset submissions are sent to the RWAHub backend API. Sign in to receive a JWT
+          and create an asset. Guest submissions are intentionally rejected with HTTP 401.
+          Asset ownership is assigned by the server from the authenticated identity.
         </p>
 
         {/* Progress Steps */}
@@ -214,7 +245,6 @@ export default function TokenizePage() {
           ))}
         </div>
 
-        {/* Step Content */}
         <motion.div
           key={step}
           initial={{ opacity: 0, x: 20 }}
@@ -275,6 +305,8 @@ export default function TokenizePage() {
                   </label>
                   <input
                     type="number"
+                    min="0"
+                    step="any"
                     value={formData.price}
                     onChange={(e) => setFormData({ ...formData, price: e.target.value })}
                     className="input"
@@ -301,7 +333,7 @@ export default function TokenizePage() {
           {step === 2 && (
             <div className="space-y-6">
               <h2 className="text-xl font-semibold">Upload Documents</h2>
-              
+
               <div>
                 <label className="block text-sm font-medium text-neutral-700 mb-2">
                   Asset Images
@@ -329,6 +361,7 @@ export default function TokenizePage() {
                           className="w-full h-24 object-cover rounded-lg"
                         />
                         <button
+                          type="button"
                           onClick={() => {
                             setFormData((prev) => ({
                               ...prev,
@@ -368,6 +401,7 @@ export default function TokenizePage() {
                       <li key={index} className="flex items-center justify-between bg-neutral-50 p-2 rounded-lg">
                         <span className="text-sm truncate">{file.name}</span>
                         <button
+                          type="button"
                           onClick={() => {
                             setFormData((prev) => ({
                               ...prev,
@@ -390,9 +424,10 @@ export default function TokenizePage() {
             <div className="space-y-6">
               <h2 className="text-xl font-semibold">Select Validator</h2>
               <p className="text-neutral-600">
-                Choose a validator who specializes in your asset category. They will verify the authenticity and value of your asset.
+                Choose a validator who specializes in your asset category. The asset will
+                be submitted to the backend for validation.
               </p>
-              
+
               <div className="space-y-4">
                 {validators
                   .filter((validator) =>
@@ -432,6 +467,7 @@ export default function TokenizePage() {
               <Button
                 onClick={() => setStep(step - 1)}
                 variant="outline"
+                disabled={submitting}
               >
                 Previous
               </Button>
@@ -439,11 +475,53 @@ export default function TokenizePage() {
             <Button
               onClick={() => step < 3 ? setStep(step + 1) : handleSubmit()}
               className="ml-auto"
+              disabled={submitting}
             >
-              {step === 3 ? 'Submit for Validation' : 'Next'}
+              {submitting ? 'Submitting...' : step === 3 ? 'Submit for Validation' : 'Next'}
             </Button>
           </div>
         </motion.div>
+
+        {submissionResult && (
+          <div
+            className={`mt-6 rounded-lg border p-5 ${
+              submissionResult.status === 201
+                ? 'border-green-200 bg-green-50 text-green-900'
+                : 'border-amber-200 bg-amber-50 text-amber-900'
+            }`}
+            role="status"
+            aria-live="polite"
+          >
+            <p className="font-semibold">
+              HTTP {submissionResult.status} {submissionResult.status === 201 ? 'Created' : 'Unauthorized'}
+            </p>
+            <p className="mt-1 text-sm">{submissionResult.message}</p>
+
+            {submissionResult.status === 401 && (
+              <p className="mt-2 text-sm">
+                This is expected for guest requests. Sign in using the demo account, then
+                submit the asset again.
+              </p>
+            )}
+
+            {submissionResult.status === 201 && submissionResult.asset && (
+              <div className="mt-3 border-t border-current/20 pt-3 text-sm">
+                <p><strong>Asset:</strong> {submissionResult.asset.title || formData.title}</p>
+                <p><strong>Server-assigned owner:</strong> {submissionResult.asset.owner?.name || 'Authenticated user'}</p>
+                <p><strong>Owner ID:</strong> {submissionResult.asset.ownerId || submissionResult.asset.owner?.id || 'Returned by API'}</p>
+              </div>
+            )}
+          </div>
+        )}
+
+        {submissionError && (
+          <div
+            className="mt-6 rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-700"
+            role="alert"
+          >
+            {submissionError}
+          </div>
+        )}
       </div>
     </div>
   );

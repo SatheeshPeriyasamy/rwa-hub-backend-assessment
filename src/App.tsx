@@ -1,5 +1,13 @@
 import React, { Suspense, useEffect, useRef, useState } from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate, Link, useNavigate, Outlet } from 'react-router-dom';
+import {
+  BrowserRouter as Router,
+  Routes,
+  Route,
+  Navigate,
+  Link,
+  useNavigate,
+  Outlet,
+} from 'react-router-dom';
 import { Header } from './components/layout/Header';
 import { Footer } from './components/layout/Footer';
 import { DashboardLayout } from './components/layout/DashboardLayout';
@@ -111,6 +119,16 @@ function BootstrapApiData() {
   return null;
 }
 
+function PublicPageLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="flex min-h-screen flex-col">
+      <Header />
+      <main className="flex-grow bg-neutral-50">{children}</main>
+      <Footer />
+    </div>
+  );
+}
+
 function App() {
   return (
     <Router>
@@ -121,48 +139,62 @@ function App() {
       <Suspense fallback={<PageLoader />}>
         <Routes>
           {/* Public routes with standard layout */}
-          <Route path="/" element={
-            <div className="flex flex-col min-h-screen">
-              <main className="flex-grow bg-neutral-50">
-                <HomePage />
-              </main>
-              <Footer />
-            </div>
-          } />
-          <Route path="/marketplace" element={
-            <div className="flex flex-col min-h-screen">
-              <Header />
-              <main className="flex-grow bg-neutral-50">
+          <Route
+            path="/"
+            element={
+              <div className="flex flex-col min-h-screen">
+                <main className="flex-grow bg-neutral-50">
+                  <HomePage />
+                </main>
+                <Footer />
+              </div>
+            }
+          />
+
+          <Route
+            path="/marketplace"
+            element={
+              <PublicPageLayout>
                 <MarketplacePage />
-              </main>
-              <Footer />
-            </div>
-          } />
-          <Route path="/asset/:id" element={
-            <div className="flex flex-col min-h-screen">
-              <Header />
-              <main className="flex-grow bg-neutral-50">
+              </PublicPageLayout>
+            }
+          />
+
+          <Route
+            path="/asset/:id"
+            element={
+              <PublicPageLayout>
                 <AssetDetailPage />
-              </main>
-              <Footer />
-            </div>
-          } />
-          <Route path="/community" element={
-            <div className="flex flex-col min-h-screen">
-              <Header />
-              <main className="flex-grow bg-neutral-50">
+              </PublicPageLayout>
+            }
+          />
+
+          <Route
+            path="/community"
+            element={
+              <PublicPageLayout>
                 <CommunityPage />
-              </main>
-              <Footer />
-            </div>
-          } />
-          
-          {/* Dashboard layout routes */}
+              </PublicPageLayout>
+            }
+          />
+
+          {/* Public asset creation page.
+              Guests can reach the page and receive the backend's 401 response.
+              The POST /api/assets endpoint remains protected by authenticateToken. */}
+          <Route
+            path="/asset-creation"
+            element={
+              <PublicPageLayout>
+                <TokenizePage />
+              </PublicPageLayout>
+            }
+          />
+
+          {/* Dashboard routes remain protected by frontend authentication. */}
           <Route element={<RequireAuth />}>
             <Route element={<DashboardLayout />}>
               <Route path="/dashboard" element={<DashboardPage />} />
               <Route path="/explorer" element={<AssetExplorerPage />} />
-              <Route path="/asset-creation" element={<TokenizePage />} />
               <Route path="/validators" element={<ValidatorsPage />} />
               <Route path="/profile" element={<ProfilePage />} />
               <Route path="/my-assets" element={<MyAssetsPage />} />
@@ -172,6 +204,7 @@ function App() {
           <Route path="/tokenize" element={<Navigate to="/asset-creation" replace />} />
           <Route path="/dashborad" element={<Navigate to="/dashboard" replace />} />
           <Route path="/dashbaord" element={<Navigate to="/dashboard" replace />} />
+
           <Route
             path="*"
             element={

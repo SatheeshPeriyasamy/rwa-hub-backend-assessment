@@ -27,13 +27,37 @@ function signUserToken(user) {
 }
 
 // Mock user for authentication (in production, this would be a real user database)
-const mockUser = {
-  id: 'user1',
+// Seed a demo account for local assessment and development.
+const demoUser = {
+  id: 'demo-user',
   email: 'demo@rwahub.com',
-  password: '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi', // password: 'password'
+  password: '$2a$10$92IXUNpkjO0rOQ5byMi.Ye4oKoEa3Ro9llC/.og/at2.uheWG/igi',
   name: 'Demo User',
-  roles: ['buyer', 'seller']
+  roles: ['buyer', 'seller'],
+  kyc: {
+    status: 'pending',
+    documents: {}
+  },
+  wallet: {
+    address: '',
+    balance: 0,
+    currency: 'USDT'
+  },
+  stats: {
+    assetsListed: 0,
+    assetsSold: 0,
+    assetsBought: 0,
+    totalValue: 0,
+    rating: 0,
+    reviews: 0
+  },
+  createdAt: new Date(),
+  updatedAt: new Date()
 };
+
+if (!Array.from(db.users.values()).some(user => user.email === demoUser.email)) {
+  db.users.set(demoUser.id, demoUser);
+}
 
 // Register new user
 router.post('/register', authLimiter, validateUserRegistration, async (req, res) => {
@@ -108,12 +132,19 @@ router.post('/register', authLimiter, validateUserRegistration, async (req, res)
 router.post('/login', authLimiter, validateUserLogin, async (req, res) => {
   try {
     const { email, password } = req.body;
-    const user = Array.from(db.users.values()).find((candidate) => candidate.email === email);
-    const passwordHash = user && user.password ? user.password : mockUser.password;
-    const isValidPassword = await bcrypt.compare(password, passwordHash);
-    if (!user || !user.password || !isValidPassword) {
-      return res.status(401).json({ error: 'Invalid credentials' });
-    }
+    const user = Array.from(db.users.values()).find(
+  (candidate) => candidate.email === email
+);
+
+if (!user || !user.password) {
+  return res.status(401).json({ error: 'Invalid credentials' });
+}
+
+const isValidPassword = await bcrypt.compare(password, user.password);
+
+if (!isValidPassword) {
+  return res.status(401).json({ error: 'Invalid credentials' });
+}
 
     const token = signUserToken(user);
 
